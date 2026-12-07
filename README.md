@@ -7,6 +7,11 @@ Top 100 American companies ke liye live web tool:
 3. **Technical analysis**: 20/50/200-day averages, RSI, MACD, Bollinger, ATR, volume
 4. **History backtest**: wohi rules pichle ~1.5 saal par chala kar dikhata hai ke kitna profit/loss hota, win rate, aur buy & hold se muqabla
 5. **Entry / Exit signal**: STRONG BUY / BUY / HOLD / SELL, saath mein entry price, stop-loss aur target
+6. **News signal mein shamil**: pichle 3 din ki khabrein score ko ±15 tak badalti hain, aur buri khabar par ⚠️ alert aata hai
+7. **Row par click**: kisi stock par click karein to neeche us ki poori tafseel: har point ki wajah, poora chart, backtest, news, insider trading, company
+8. **Har second live graph**: chuni hui company ki price aur aaj ka chart har second update
+9. **Kitni dair hold karein**: pichle trades se andaza ke target tak kitne din lagte hain, aur kab time-stop lagayein
+10. **Mera portfolio**: har user apne shares add kare. Data **sirf us ke browser** (localStorage) mein rehta hai, server par nahi
 
 ## Files
 | File | Kaam |

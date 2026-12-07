@@ -61,6 +61,55 @@ def score_frame(d: pd.DataFrame) -> pd.Series:
     return s.clip(-100, 100)
 
 
+def score_breakdown(df: pd.DataFrame) -> list:
+    """Each part of the latest score with its value, points and a plain explanation.
+    Mirrors score_frame() exactly, so the points add up to the technical score."""
+    d = add_indicators(df)
+    r, p = d.iloc[-1], d.iloc[-2]
+    c = r["Close"]
+    out = []
+
+    def add(name, value, pts, why):
+        out.append({"Cheez": name, "Value": value, "Points": pts, "Matlab": why})
+
+    up = c > r["SMA200"]
+    add("200-din average", f"${r['SMA200']:,.2f}", 20 if up else -20,
+        "Price lambi muddat ki average se upar hai: bara trend upar ka hai" if up
+        else "Price lambi muddat ki average se neeche hai: bara trend neeche ka hai")
+    x = r["SMA20"] > r["SMA50"]
+    add("20-din vs 50-din average", f"${r['SMA20']:,.2f} vs ${r['SMA50']:,.2f}", 20 if x else -20,
+        "Chhoti average bari se upar: darmiyani muddat ka trend mazboot" if x
+        else "Chhoti average bari se neeche: darmiyani muddat ka trend kamzor")
+    m = r["MACD_hist"] > 0
+    add("MACD momentum", f"{r['MACD_hist']:+.2f}", 15 if m else -15,
+        "Khareedne walon ka zor zyada hai" if m else "Bechne walon ka zor zyada hai")
+    imp = r["MACD_hist"] > p["MACD_hist"]
+    add("MACD ka rukh", "behtar ho raha" if imp else "kamzor ho raha", 5 if imp else -5,
+        "Momentum kal se behtar hua" if imp else "Momentum kal se kamzor hua")
+    rsi = r["RSI"]
+    if rsi < 30:
+        pts, why = 15, "RSI 30 se neeche: stock zyada bik chuka (oversold), wapsi ka imkaan"
+    elif rsi < 45:
+        pts, why = 5, "RSI kam hai: price thori sasti hui hai (pullback), entry ka acha moqa ho sakta hai"
+    elif rsi > 75:
+        pts, why = -20, "RSI 75 se upar: stock bohat garam (overbought), girne ka khatra"
+    elif rsi > 65:
+        pts, why = -5, "RSI 65 se upar: stock garam ho raha hai, deir se entry khatarnak"
+    else:
+        pts, why = 0, "RSI darmiyan mein: na zyada garam, na sasta"
+    add("RSI (14 din)", f"{rsi:.0f}", pts, why)
+    a50 = c > r["SMA50"]
+    add("50-din average", f"${r['SMA50']:,.2f}", 10 if a50 else -10,
+        "Price 50-din average se upar" if a50 else "Price 50-din average se neeche")
+    heavy = r["Volume"] > 1.3 * r["Vol20"]
+    upd = c > p["Close"]
+    vp = (10 if upd else -10) if heavy else 0
+    add("Volume", f"{r['Volume']/1e6:,.1f}M (aam {r['Vol20']/1e6:,.1f}M)", vp,
+        ("Bhaari volume ke saath price barhi: khareed mazboot" if upd else "Bhaari volume ke saath price giri: bikwali mazboot")
+        if heavy else "Volume aam jaisa hai, koi khaas ishara nahi")
+    return out
+
+
 def label(score: float) -> str:
     if pd.isna(score):
         return "N/A"
@@ -107,10 +156,12 @@ def latest_signal(df: pd.DataFrame, atr_stop: float = 2.0, atr_target: float = 3
 
 # ---------------------------------------------------------------- backtest
 def backtest(df: pd.DataFrame, entry_score: float = 30, exit_score: float = -10,
-             atr_stop: float = 2.0, atr_target: float = 3.0, cost_pct: float = 0.05):
+             atr_stop: float = 2.0, atr_target: float = 3.0, cost_pct: float = 0.05,
+             max_hold: int = 0):
     """Long-only test of the same rules on past data.
     Buy at next day's open when score >= entry_score.
-    Sell at stop-loss / target (intraday) or next open when score <= exit_score.
+    Sell at stop-loss / target (intraday), next open when score <= exit_score,
+    or at the close after `max_hold` trading days (0 = no time limit).
     cost_pct = round-trip cost+slippage in %. Returns (trades_df, stats, equity)."""
     d = add_indicators(df)
     d["Score"] = score_frame(d)
@@ -124,20 +175,24 @@ def backtest(df: pd.DataFrame, entry_score: float = 30, exit_score: float = -10,
         if pos is None:
             if row["Score"] >= entry_score:
                 ep = nxt["Open"]
-                pos = {"entry_date": idx[i + 1], "entry": ep,
+                pos = {"entry_date": idx[i + 1], "entry": ep, "_i": i + 1,
                        "stop": ep - atr_stop * row["ATR"], "target": ep + atr_target * row["ATR"]}
         else:
-            exit_px, reason = None, None
+            exit_px, reason, ex_i = None, None, i
             if row["Low"] <= pos["stop"]:
-                exit_px, reason, ex_date = min(pos["stop"], row["Open"]), "Stop-loss", idx[i]
+                exit_px, reason = min(pos["stop"], row["Open"]), "Stop-loss"
             elif row["High"] >= pos["target"]:
-                exit_px, reason, ex_date = max(pos["target"], row["Open"]), "Target", idx[i]
+                exit_px, reason = max(pos["target"], row["Open"]), "Target"
             elif row["Score"] <= exit_score:
-                exit_px, reason, ex_date = nxt["Open"], "Exit signal", idx[i + 1]
-            if exit_px is not None and pos["entry_date"] <= ex_date:
+                exit_px, reason, ex_i = nxt["Open"], "Exit signal", i + 1
+            elif max_hold and i - pos["_i"] + 1 >= max_hold:
+                exit_px, reason = row["Close"], "Time limit"
+            if exit_px is not None and pos["_i"] <= ex_i:
                 ret = exit_px / pos["entry"] - 1 - cost_pct / 100
                 cap *= 1 + ret
-                trades.append({**pos, "exit_date": ex_date, "exit": exit_px, "return_pct": ret * 100, "reason": reason})
+                p = {k: v for k, v in pos.items() if k != "_i"}
+                trades.append({**p, "exit_date": idx[ex_i], "exit": exit_px, "days": ex_i - pos["_i"] + 1,
+                               "return_pct": ret * 100, "reason": reason})
                 pos = None
         equity.iloc[i] = cap if pos is None else cap * row["Close"] / pos["entry"]
     equity.iloc[-1] = cap if pos is None else cap * d["Close"].iloc[-1] / pos["entry"]
@@ -153,8 +208,29 @@ def backtest(df: pd.DataFrame, entry_score: float = 30, exit_score: float = -10,
         "buy_hold_return": float(bh * 100),
         "max_drawdown": float(dd * 100),
         "open_position": pos is not None,
+        **hold_stats(t),
     }
     return t, stats, equity
+
+
+def hold_stats(t: pd.DataFrame) -> dict:
+    """How long past trades lasted (in trading days)."""
+    if not len(t):
+        return {"hold_typical": np.nan, "hold_max": np.nan, "hold_win": np.nan}
+    wins = t[t["return_pct"] > 0]["days"]
+    return {
+        "hold_typical": float(t["days"].median()),                       # aam trade kitne din chala
+        "hold_max": float(t["days"].quantile(0.75)),                     # is se zyada ho to time-stop
+        "hold_win": float(wins.median()) if len(wins) else np.nan,       # jeetne wale trade ko kitne din lage
+    }
+
+
+def hold_text(st: dict) -> str:
+    if pd.isna(st.get("hold_typical")):
+        return "Data kam hai"
+    w = st["hold_win"]
+    w_txt = f"{w:.0f}" if not pd.isna(w) else "?"
+    return f"~{w_txt} din (zyada se zyada {st['hold_max']:.0f})"
 
 
 # ---------------------------------------------------------------- news sentiment
@@ -169,3 +245,29 @@ def headline_sentiment(title: str) -> str:
     p = sum(w in t for w in POS)
     n = sum(w in t for w in NEG)
     return "Positive" if p > n else "Negative" if n > p else "Neutral"
+
+
+def news_score(items: list, hours: int = 72) -> dict:
+    """News points for the signal: +5 per positive, -5 per negative headline
+    from the last `hours`, capped at ±15. Newer news (last 24h) counts double."""
+    now = pd.Timestamp.now(tz="UTC")
+    pos = neg = 0
+    pts = 0.0
+    for it in items:
+        ts = pd.to_datetime(it.get("time"), errors="coerce", utc=True)
+        if pd.isna(ts):
+            continue
+        age = (now - ts).total_seconds() / 3600
+        if age > hours or age < -24:
+            continue
+        s = headline_sentiment(it.get("title"))
+        w = 2 if age <= 24 else 1
+        if s == "Positive":
+            pos += 1
+            pts += 5 * w
+        elif s == "Negative":
+            neg += 1
+            pts -= 5 * w
+    pts = float(np.clip(pts, -15, 15))
+    icon = "🟢" if pts > 0 else "🔴" if pts < 0 else "⚪"
+    return {"points": pts, "pos": pos, "neg": neg, "label": f"{icon} {pos}+ / {neg}−"}
