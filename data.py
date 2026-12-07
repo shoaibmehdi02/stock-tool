@@ -56,8 +56,15 @@ def company_info(ticker: str) -> dict:
 
 
 # ---------------------------------------------------------------- insider trades from SEC (official, free)
-SEC_HEADERS = {"User-Agent": "US100StockSignals/1.0 (shoaib-stock-signals.streamlit.app)",
-               "Accept-Encoding": "gzip, deflate"}
+def sec_email() -> str:
+    """SEC requires a contact email in every request. Put it in Streamlit Cloud → app Settings → Secrets as
+    SEC_CONTACT_EMAIL = "you@example.com"  (kept private, not in GitHub)."""
+    import os
+    try:
+        e = st.secrets.get("SEC_CONTACT_EMAIL", "")
+    except Exception:
+        e = ""
+    return str(e or os.environ.get("SEC_CONTACT_EMAIL", "")).strip()
 TX_CODES = {"P": "Purchase (bazaar se khareed)", "S": "Sale (bazaar mein farokht)", "A": "Award (company ne diye)",
             "M": "Option exercise", "F": "Tax ke liye shares diye", "G": "Gift", "D": "Company ko wapis",
             "C": "Conversion", "X": "Option exercise", "J": "Other"}
@@ -65,7 +72,8 @@ TX_CODES = {"P": "Purchase (bazaar se khareed)", "S": "Sale (bazaar mein farokht
 
 def _sec_get(url):
     import requests
-    r = requests.get(url, headers=SEC_HEADERS, timeout=15)
+    headers = {"User-Agent": f"US100StockSignals {sec_email()}".strip(), "Accept-Encoding": "gzip, deflate"}
+    r = requests.get(url, headers=headers, timeout=15)
     r.raise_for_status()
     return r
 
@@ -138,6 +146,9 @@ def insider_trades(ticker: str, max_filings: int = 25) -> tuple:
             err = "SEC list mein yeh ticker nahi mila"
     except Exception as e:
         err = f"SEC: {type(e).__name__}: {str(e)[:150]}"
+        if "403" in err and not sec_email():
+            err = ("SEC ko har request ke saath contact email chahiye. Streamlit app ki Settings → Secrets mein "
+                   'SEC_CONTACT_EMAIL = "aap@email.com" daalein.')
     try:
         df = yf.Ticker(ticker).insider_transactions
         if isinstance(df, pd.DataFrame) and not df.empty:
