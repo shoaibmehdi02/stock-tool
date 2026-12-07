@@ -413,8 +413,63 @@ def screener():
                "Hold (din) = pichle jeetne wale trades ko target tak kitne trading din lage.")
 
 
-VIEW = st.segmented_control("View", ["📋 Screener (100 stocks)", "💼 Mera portfolio"],
-                            default="📋 Screener (100 stocks)", key="view")
+@st.dialog("🏆 Top gainers aur top losers", width="large")
+def movers_dialog():
+    hist = daily_history(TICKERS)
+    sig_df, _ = build_screener(TICKERS, entry_score, exit_score, atr_stop, atr_target, max_hold, use_news)
+    per = st.segmented_control("Muddat", ["Aaj", "1 hafta", "1 mahina", "3 mahine"], default="Aaj", key="mv_per") or "Aaj"
+    n = {"Aaj": 1, "1 hafta": 5, "1 mahina": 21, "3 mahine": 63}[per]
+    top_n = st.select_slider("Kitne stocks dikhayein", options=[5, 10, 15, 20], value=10, key="mv_n")
+    rows = []
+    for t, d in hist.items():
+        c = d["Close"]
+        if len(c) > n:
+            rows.append({"Ticker": t, "Company": NAMES.get(t, ""), "Price": float(c.iloc[-1]),
+                         "Change %": float((c.iloc[-1] / c.iloc[-1 - n] - 1) * 100)})
+    if not rows:
+        st.warning("Abhi data nahi mila, thori der baad dobara kholein.")
+        return
+    mv = pd.DataFrame(rows)
+    if not sig_df.empty:
+        mv = mv.merge(sig_df[["Ticker", "Signal"]], on="Ticker", how="left")
+    st.caption(f"{market_status()} · {per} ki tabdeeli · {len(mv)} stocks mein se. "
+               "👇 Kisi stock par click karein: yeh window band ho kar us ki poori tafseel neeche khul jayegi.")
+    lists = [("🟢 Top gainers", mv.nlargest(top_n, "Change %"), "mv_g"),
+             ("🔴 Top losers", mv.nsmallest(top_n, "Change %"), "mv_l")]
+    cols = st.columns(2)
+    for col, (title, data, key) in zip(cols, lists):
+        data = data.reset_index(drop=True)
+        with col:
+            st.markdown(f"**{title}**")
+            sty = data.style.format({"Price": "${:,.2f}", "Change %": "{:+.2f}%"}, na_rep="—").map(pnum, subset=["Change %"])
+            if "Signal" in data:
+                sty = sty.map(color_signal, subset=["Signal"])
+            ev = st.dataframe(sty, hide_index=True, width="stretch", on_select="rerun",
+                              selection_mode="single-row", key=f"{key}_{per}_{top_n}")
+            r = list(ev.selection.rows)
+            if r and r[0] < len(data) and data.iloc[r[0]]["Ticker"] != st.session_state.get("sel"):
+                st.session_state.sel = data.iloc[r[0]]["Ticker"]
+                st.rerun()  # closes the window and opens the stock below
+    both = pd.concat([lists[0][1], lists[1][1]]).drop_duplicates("Ticker").sort_values("Change %")
+    fig = go.Figure(go.Bar(x=both["Change %"], y=both["Ticker"], orientation="h",
+                           marker_color=[GREEN if v >= 0 else RED for v in both["Change %"]],
+                           text=[f"{v:+.1f}%" for v in both["Change %"]], textposition="outside",
+                           hovertext=both["Company"]))
+    fig.update_layout(height=max(320, 22 * len(both)), margin=dict(t=10, b=10, l=10, r=40),
+                      xaxis_title=f"{per} ki tabdeeli %", showlegend=False)
+    st.plotly_chart(fig, width="stretch", key=f"mv_fig_{per}_{top_n}")
+    if per == "Aaj" and not market_open():
+        st.caption("Market band hai: 'Aaj' ka matlab aakhri trading din ki tabdeeli hai.")
+
+
+_vc = st.columns([4, 1.3])
+with _vc[0]:
+    VIEW = st.segmented_control("View", ["📋 Screener (100 stocks)", "💼 Mera portfolio"],
+                                default="📋 Screener (100 stocks)", key="view")
+with _vc[1]:
+    st.write("")
+    if st.button("🏆 Top gainers / losers", width="stretch", key="movers_btn"):
+        movers_dialog()
 if VIEW == "💼 Mera portfolio":
     portfolio_page()
 else:
