@@ -111,11 +111,28 @@ PF_KEY = "us100_portfolio_v1"
 TICKER_RE = re.compile(r"^[A-Z0-9.\-]{1,10}$")
 
 
+NAME_TO_TICKER = {}
+for _t, _n in NAMES.items():
+    for _k in {_n.upper(), _n.split(" (")[0].upper(), _n.split()[0].upper().strip("'")}:
+        NAME_TO_TICKER.setdefault(_k, _t)
+
+
+NAME_TO_TICKER.update({"GOOGLE": "GOOGL", "FACEBOOK": "META", "BERKSHIRE": "BRK-B", "BRK.B": "BRK-B", "COCA COLA": "KO"})
+
+
+def resolve_ticker(t: str) -> str:
+    """'VISA' -> 'V', 'apple' -> 'AAPL'; real tickers stay as they are."""
+    t = (t or "").upper().strip()
+    if t in NAMES:
+        return t
+    return NAME_TO_TICKER.get(t, t)
+
+
 def clean_pf(items) -> list:
     out = []
     for x in items if isinstance(items, list) else []:
         try:
-            t = str(x["ticker"]).upper().strip()
+            t = resolve_ticker(str(x["ticker"]))
             sh, bp = float(x["shares"]), float(x["price"])
             dt = str(x.get("date") or "")[:10]
             if TICKER_RE.match(t) and sh > 0 and bp > 0:
@@ -130,8 +147,12 @@ def clean_pf(items) -> list:
 _raw = streamlit_js_eval(js_expressions=f"localStorage.getItem('{PF_KEY}') || '[]'", key="pf_load")
 if "pf" not in st.session_state and _raw is not None:
     try:
-        st.session_state.pf = clean_pf(json.loads(_raw))
-    except (ValueError, TypeError):
+        _orig = json.loads(_raw)
+        st.session_state.pf = clean_pf(_orig)
+        if isinstance(_orig, list) and [str(x.get("ticker", "")).upper() for x in _orig if isinstance(x, dict)] != \
+                [h["ticker"] for h in st.session_state.pf]:
+            st.session_state.pf_ver = st.session_state.get("pf_ver", 0) + 1  # save the corrected tickers
+    except (ValueError, TypeError, AttributeError):
         st.session_state.pf = []
 # write after every change (a new key makes the browser run it once)
 if st.session_state.get("pf_ver"):
@@ -145,7 +166,7 @@ def save_pf():
 
 
 def add_holding():
-    t = (st.session_state.get("pf_t2") or st.session_state.get("pf_t") or "").upper().strip()
+    t = resolve_ticker(st.session_state.get("pf_t2") or st.session_state.get("pf_t") or "")
     sh, bp, dt = st.session_state.get("pf_sh", 0), st.session_state.get("pf_bp", 0), st.session_state.get("pf_dt")
     if not TICKER_RE.match(t) or sh <= 0 or bp <= 0:
         st.session_state.pf_msg = "Ticker, shares aur khareed price sahi bharein."
@@ -190,7 +211,7 @@ def portfolio_page():
         st.markdown("**➕ Naya share add karein**")
         c = st.columns([2, 1.4, 1, 1.1, 1.2])
         c[0].selectbox("Company", TICKERS, key="pf_t", format_func=lambda x: f"{x} · {NAMES.get(x, '')}")
-        c[1].text_input("Ya koi aur ticker", key="pf_t2", placeholder="e.g. SHOP")
+        c[1].text_input("Ya koi aur ticker / naam", key="pf_t2", placeholder="e.g. SHOP ya Visa")
         c[2].number_input("Shares", min_value=0.0, step=1.0, key="pf_sh")
         c[3].number_input("Khareed price ($)", min_value=0.0, step=0.01, format="%.2f", key="pf_bp")
         c[4].date_input("Khareed ki tareekh", key="pf_dt", max_value=datetime.now(NY).date())
@@ -229,7 +250,8 @@ def holdings():
         t, sh, bp = h["ticker"], h["shares"], h["price"]
         df = hist.get(t)
         if df is None:
-            rows.append({"Ticker": t, "Company": NAMES.get(t, ""), "Shares": sh, "Khareed": bp, "Advice": "Data nahi mila"})
+            rows.append({"Ticker": t, "Company": NAMES.get(t, ""), "Shares": sh, "Khareed": bp,
+                         "Advice": "Data nahi mila: ticker check karein (masalan Visa = V, Google = GOOGL)"})
             continue
         s = latest_signal(df, atr_stop, atr_target)
         _, bt, _ = backtest(df, entry_score, exit_score, atr_stop, atr_target, max_hold=max_hold)
