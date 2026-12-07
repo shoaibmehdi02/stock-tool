@@ -223,18 +223,60 @@ def portfolio_page():
         st.info("Abhi koi share add nahi kiya. Upar form se apne shares daalein, ya backup file import karein.")
     else:
         holdings()
-    with st.expander("✏️ Hatayein / backup / import"):
+    if pf:
+        edit_holdings(pf)
+    with st.expander("💾 Backup / import"):
         if pf:
-            st.multiselect("Hatane ke liye chunein", [h["id"] for h in pf], key="pf_rm",
-                           format_func=lambda i: next((f"{h['ticker']} · {h['shares']:g} @ ${h['price']:,.2f} ({h['date']})"
-                                                       for h in pf if h["id"] == i), i))
-            c = st.columns(3)
-            c[0].button("🗑️ Chune hue hatayein", on_click=remove_holdings)
-            c[1].button("Sab saaf karein", on_click=clear_pf)
-            c[2].download_button("⬇️ Backup download", json.dumps(pf, indent=1), file_name="my_portfolio.json",
-                                 mime="application/json")
+            st.download_button("⬇️ Backup download", json.dumps(pf, indent=1), file_name="my_portfolio.json",
+                               mime="application/json")
         st.file_uploader("Backup file import karein (purana portfolio is se badal jayega)", type="json", key="pf_file")
         st.button("Import karein", on_click=import_pf)
+
+
+def _date_or_none(s):
+    try:
+        return pd.to_datetime(s).date() if s else None
+    except (ValueError, TypeError):
+        return None
+
+
+def edit_holdings(pf):
+    """Edit / delete / add holdings directly in a table, then Save."""
+    st.markdown("#### ✏️ Edit / 🗑️ Delete")
+    st.caption("**Edit:** kisi bhi cell par double-click karke shares, price ya tareekh badlein.  \n"
+               "**Delete:** row ke bayen (left) wale box ko tick karein, phir table ke upar 🗑️ icon dabayein.  \n"
+               "**Add:** table ke neeche ➕ wali khali row mein likhein.  \n"
+               "Aakhir mein **💾 Save changes** zaroor dabayein.")
+    ed = pd.DataFrame([{"id": h["id"], "Ticker": h["ticker"], "Shares": h["shares"], "Khareed price ($)": h["price"],
+                        "Khareed ki tareekh": _date_or_none(h["date"])} for h in pf])
+    edited = st.data_editor(
+        ed, key=f"pf_editor_{st.session_state.get('pf_ver', 0)}", num_rows="dynamic", hide_index=True, width="stretch",
+        column_config={
+            "id": None,  # hidden
+            "Ticker": st.column_config.TextColumn("Ticker / naam", required=True, help="Masalan V, AAPL ya 'Visa'"),
+            "Shares": st.column_config.NumberColumn(min_value=0.0, step=1.0, format="%g", required=True),
+            "Khareed price ($)": st.column_config.NumberColumn(min_value=0.0, step=0.01, format="$%.2f", required=True),
+            "Khareed ki tareekh": st.column_config.DateColumn(max_value=datetime.now(NY).date(), format="YYYY-MM-DD"),
+        })
+    c = st.columns([1.2, 1.2, 3])
+    if c[0].button("💾 Save changes", type="primary", key="pf_save_btn"):
+        now = datetime.now().timestamp()
+        rows = []
+        for i, r in enumerate(edited.to_dict("records")):
+            rid = r.get("id")
+            rows.append({"id": rid if isinstance(rid, str) and rid else f"new-{now:.0f}-{i}",
+                         "ticker": r.get("Ticker") or "", "shares": r.get("Shares"), "price": r.get("Khareed price ($)"),
+                         "date": str(r["Khareed ki tareekh"])[:10] if pd.notna(r.get("Khareed ki tareekh")) else ""})
+        new = clean_pf(rows)
+        skipped = len(rows) - len(new)
+        st.session_state.pf = new
+        st.session_state.pf_msg = (f"✅ Save ho gaya: {len(new)} holdings"
+                                   + (f" ({skipped} adhoori/ghalat row chhod di)" if skipped else ""))
+        save_pf()
+        st.rerun()
+    with c[1].popover("🗑️ Sab hatayein"):
+        st.write("Poora portfolio is browser se mit jayega. Pehle backup download kar lein.")
+        st.button("Haan, sab hata do", on_click=clear_pf, type="primary", key="pf_clear_btn")
 
 
 @st.fragment(run_every=refresh)
