@@ -451,7 +451,9 @@ def analysis_box():
     c[2].metric("Stop-loss", f"${s['stop_loss']:,.2f}", f"{(s['stop_loss'] / s['price'] - 1) * 100:.1f}%")
     c[3].metric("Target", f"${s['target']:,.2f}", f"+{(s['target'] / s['price'] - 1) * 100:.1f}%")
     c[4].metric("Risk : Reward", f"1 : {rr:.1f}")
-    c[5].metric("Kitni dair hold", hold_text(bt))
+    c[5].metric("Kitni dair hold", f"~{bt['hold_win']:.0f} din" if not pd.isna(bt["hold_win"]) else "—",
+                f"max {bt['hold_max']:.0f} din" if not pd.isna(bt["hold_max"]) else None, delta_color="off",
+                help=hold_text(bt))
     alert = make_alert(sig, ns, s["rsi"])
     if alert:
         st.warning(alert)
@@ -527,8 +529,8 @@ def analysis_box():
                          marker_color=[GREEN if v > 0 else RED for v in d["MACD_hist"]]), 4, 1)
     fig.add_trace(go.Scatter(x=d.index, y=d["MACD"], name="MACD", line=dict(color="#1e88e5", width=1)), 4, 1)
     fig.add_trace(go.Scatter(x=d.index, y=d["MACD_signal"], name="Signal line", line=dict(color="#f9a825", width=1)), 4, 1)
-    fig.update_layout(height=950, xaxis_rangeslider_visible=False, margin=dict(t=30, b=10),
-                      legend=dict(orientation="h", y=1.04), uirevision=f"{sel}{span}")
+    fig.update_layout(height=980, xaxis_rangeslider_visible=False, margin=dict(t=90, b=10),
+                      legend=dict(orientation="h", yanchor="bottom", y=1.04, x=0), uirevision=f"{sel}{span}")
     st.plotly_chart(fig, width="stretch", key=f"full_{sel}")
     k = st.columns(4)
     k[0].metric("52-hafte high", f"${s['high_52w']:,.2f}", f"{(s['price'] / s['high_52w'] - 1) * 100:+.1f}% door")
@@ -586,7 +588,8 @@ def analysis_box():
         dates = pd.to_datetime(ins.get("Start Date"), errors="coerce")
         recent = dates >= pd.Timestamp.now() - pd.Timedelta(days=180)
         val = pd.to_numeric(ins.get("Value"), errors="coerce").fillna(0)
-        buys = recent & txt.str.contains("purchase|buy")
+        # only real open-market buys/sales count; awards, options and tax withholding are routine
+        buys = recent & txt.str.contains("purchase|buy") & ~txt.str.contains("award|option")
         sells = recent & txt.str.contains("sale|sell")
         k = st.columns(3)
         k[0].metric("Khareed (6 mahine)", int(buys.sum()), f"${val[buys].sum() / 1e6:,.1f}M", delta_color="off")
@@ -595,9 +598,15 @@ def analysis_box():
                    else "Andar wale zyada bech rahe hain: aksar yeh tankhwah/stock awards ki routine farokht hoti hai, "
                         "lekin bari farokht par nazar rakhein" if sells.sum() else "Koi khaas harkat nahi")
         k[2].markdown(f"**Matlab:** {verdict}")
-        cols = [c for c in ["Start Date", "Insider", "Position", "Text", "Shares", "Value"] if c in ins.columns]
-        st.dataframe(ins[cols].head(25), width="stretch", hide_index=True)
-        st.caption("Source: SEC Form 4 filings (Yahoo ke zariye). Yeh score mein shamil nahi, sirf maloomat ke liye.")
+        cols = [c for c in ["Start Date", "Insider", "Position", "Text", "Shares", "Price", "Value", "Link"] if c in ins.columns]
+        st.dataframe(ins[cols].head(40), width="stretch", hide_index=True,
+                     column_config={"Start Date": st.column_config.DateColumn("Tareekh"),
+                                    "Text": "Kya kiya", "Shares": st.column_config.NumberColumn(format="%,.0f"),
+                                    "Price": st.column_config.NumberColumn(format="$%.2f"),
+                                    "Value": st.column_config.NumberColumn(format="$%,.0f"),
+                                    "Link": st.column_config.LinkColumn("SEC filing", display_text="dekhein")})
+        st.caption("Source: SEC Form 4 (America ka sarkari regulator). Sirf 'Purchase' aur 'Sale' asli khareed/farokht hain; "
+                   "Award, option aur tax wali entries routine hoti hain. Yeh score mein shamil nahi, sirf maloomat ke liye.")
 
     # ---- company
     st.subheader("🏢 Company aur analysts")

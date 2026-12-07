@@ -4,3 +4,4 @@ plotly>=5.20
 pandas>=2.0
 numpy>=1.26
 streamlit_js_eval>=0.1.7
+requests>=2.31

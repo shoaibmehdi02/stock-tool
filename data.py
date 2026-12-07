@@ -39,18 +39,98 @@ def intraday(ticker: str) -> pd.DataFrame:
 
 @st.cache_data(ttl=900, show_spinner=False)
 def company_info(ticker: str) -> dict:
+    out = {}
     try:
         i = yf.Ticker(ticker).info
-        return {k: i.get(k) for k in ["shortName", "sector", "industry", "marketCap", "trailingPE",
-                                       "forwardPE", "dividendYield", "targetMeanPrice",
-                                       "recommendationKey", "longBusinessSummary"]}
+        out = {k: i.get(k) for k in ["shortName", "sector", "industry", "marketCap", "trailingPE",
+                                      "forwardPE", "dividendYield", "targetMeanPrice",
+                                      "recommendationKey", "longBusinessSummary"]}
     except Exception:
-        return {}
+        pass
+    if not out.get("marketCap"):  # Yahoo often blocks .info on cloud servers; fast_info still works
+        try:
+            out["marketCap"] = getattr(yf.Ticker(ticker).fast_info, "market_cap", None)
+        except Exception:
+            pass
+    return {k: v for k, v in out.items() if v is not None}
+
+
+# ---------------------------------------------------------------- insider trades from SEC (official, free)
+SEC_HEADERS = {"User-Agent": "US100StockSignals/1.0 (shoaib-stock-signals.streamlit.app)",
+               "Accept-Encoding": "gzip, deflate"}
+TX_CODES = {"P": "Purchase (bazaar se khareed)", "S": "Sale (bazaar mein farokht)", "A": "Award (company ne diye)",
+            "M": "Option exercise", "F": "Tax ke liye shares diye", "G": "Gift", "D": "Company ko wapis",
+            "C": "Conversion", "X": "Option exercise", "J": "Other"}
+
+
+def _sec_get(url):
+    import requests
+    r = requests.get(url, headers=SEC_HEADERS, timeout=15)
+    r.raise_for_status()
+    return r
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def insider_trades(ticker: str) -> pd.DataFrame:
-    """Company insiders' (CEO, directors) share buys/sales from SEC Form 4 via Yahoo. Cached 1 day."""
+def sec_cik_map() -> dict:
+    j = _sec_get("https://www.sec.gov/files/company_tickers.json").json()
+    return {v["ticker"].upper().replace(".", "-"): int(v["cik_str"]) for v in j.values()}
+
+
+def parse_form4(xml_text: str, link: str) -> list:
+    """Rows of one SEC Form 4 (insider's own report of buying/selling the company's shares)."""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(xml_text)
+    g = lambda el, path: (el.findtext(path) or "").strip() if el is not None else ""
+    owner = root.find("reportingOwner")
+    name = g(owner, "reportingOwnerId/rptOwnerName")
+    rel = owner.find("reportingOwnerRelationship") if owner is not None else None
+    roles = []
+    if g(rel, "officerTitle"):
+        roles.append(g(rel, "officerTitle"))
+    if g(rel, "isDirector") in ("1", "true"):
+        roles.append("Director")
+    if g(rel, "isTenPercentOwner") in ("1", "true"):
+        roles.append("10% owner")
+    rows = []
+    for tx in root.findall("nonDerivativeTable/nonDerivativeTransaction"):
+        code = g(tx, "transactionCoding/transactionCode")
+        sh = pd.to_numeric(g(tx, "transactionAmounts/transactionShares/value"), errors="coerce")
+        px = pd.to_numeric(g(tx, "transactionAmounts/transactionPricePerShare/value"), errors="coerce")
+        rows.append({"Start Date": pd.to_datetime(g(tx, "transactionDate/value"), errors="coerce"),
+                     "Insider": name.title(), "Position": ", ".join(roles) or "—",
+                     "Text": TX_CODES.get(code, code), "Shares": sh, "Price": px,
+                     "Value": (sh * px) if pd.notna(sh) and pd.notna(px) else None, "Link": link})
+    return rows
+
+
+@st.cache_data(ttl=43200, show_spinner=False)
+def insider_trades(ticker: str, max_filings: int = 25) -> pd.DataFrame:
+    """Company insiders' (CEO, directors) trades from their latest SEC Form 4 filings. Cached 12 hours.
+    Falls back to Yahoo if SEC can't be reached."""
+    try:
+        cik = sec_cik_map().get(ticker.upper())
+        if cik:
+            rec = _sec_get(f"https://data.sec.gov/submissions/CIK{cik:010d}.json").json()["filings"]["recent"]
+            jobs = []
+            for i, form in enumerate(rec["form"]):
+                if form == "4":
+                    acc = rec["accessionNumber"][i].replace("-", "")
+                    doc = rec["primaryDocument"][i].split("/")[-1]  # raw XML, not the xsl-rendered page
+                    jobs.append(f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/{doc}")
+                if len(jobs) >= max_filings:
+                    break
+
+            def one(url):
+                try:
+                    return parse_form4(_sec_get(url).text, url.rsplit("/", 1)[0] + "/")
+                except Exception:
+                    return []
+            with ThreadPoolExecutor(max_workers=4) as ex:  # SEC allows up to 10 requests/second
+                rows = [r for rs in ex.map(one, jobs) for r in rs]
+            if rows:
+                return pd.DataFrame(rows).sort_values("Start Date", ascending=False).reset_index(drop=True)
+    except Exception:
+        pass
     try:
         df = yf.Ticker(ticker).insider_transactions
         return df if isinstance(df, pd.DataFrame) else pd.DataFrame()
