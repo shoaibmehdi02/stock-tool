@@ -7,7 +7,7 @@ import streamlit as st
 import yfinance as yf
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=120, show_spinner=False)
 def daily_history(tickers: tuple, period: str = "2y") -> dict:
     """Daily OHLCV for many tickers in one batched request. Cached 5 minutes.
     During market hours the last bar is today's bar with the latest price."""
@@ -27,12 +27,13 @@ def daily_history(tickers: tuple, period: str = "2y") -> dict:
     return out
 
 
-@st.cache_data(ttl=1, show_spinner=False)
+@st.cache_data(ttl=2, show_spinner=False, max_entries=50)
 def intraday(ticker: str) -> pd.DataFrame:
-    """Today's 1-minute bars. Cached only 1 second so the live chart moves every second.
+    """Today's 1-minute bars. Cached 2 seconds and shared by all visitors, so many open pages
+    still make at most one Yahoo request per stock every 2 seconds.
     The last bar holds the current price and keeps changing until the minute closes."""
     try:
-        return yf.Ticker(ticker).history(period="1d", interval="1m")
+        return yf.Ticker(ticker).history(period="1d", interval="1m", timeout=5)
     except Exception:
         return pd.DataFrame()
 

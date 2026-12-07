@@ -166,36 +166,40 @@ def backtest(df: pd.DataFrame, entry_score: float = 30, exit_score: float = -10,
     d = add_indicators(df)
     d["Score"] = score_frame(d)
     d = d.dropna(subset=["Score"])
-    trades, pos = [], None
-    equity = pd.Series(1.0, index=d.index)
-    cap = 1.0
+    # plain numpy arrays: ~50x faster than row-by-row pandas access
+    o, h, lo, c = (d[k].to_numpy(float) for k in ("Open", "High", "Low", "Close"))
+    sc, atr = d["Score"].to_numpy(float), d["ATR"].to_numpy(float)
     idx = d.index
-    for i in range(len(d) - 1):
-        row, nxt = d.iloc[i], d.iloc[i + 1]
+    n = len(d)
+    eq = np.ones(n)
+    trades, pos = [], None
+    cap = 1.0
+    for i in range(n - 1):
         if pos is None:
-            if row["Score"] >= entry_score:
-                ep = nxt["Open"]
+            if sc[i] >= entry_score:
+                ep = o[i + 1]
                 pos = {"entry_date": idx[i + 1], "entry": ep, "_i": i + 1,
-                       "stop": ep - atr_stop * row["ATR"], "target": ep + atr_target * row["ATR"]}
+                       "stop": ep - atr_stop * atr[i], "target": ep + atr_target * atr[i]}
         else:
             exit_px, reason, ex_i = None, None, i
-            if row["Low"] <= pos["stop"]:
-                exit_px, reason = min(pos["stop"], row["Open"]), "Stop-loss"
-            elif row["High"] >= pos["target"]:
-                exit_px, reason = max(pos["target"], row["Open"]), "Target"
-            elif row["Score"] <= exit_score:
-                exit_px, reason, ex_i = nxt["Open"], "Exit signal", i + 1
+            if lo[i] <= pos["stop"]:
+                exit_px, reason = min(pos["stop"], o[i]), "Stop-loss"
+            elif h[i] >= pos["target"]:
+                exit_px, reason = max(pos["target"], o[i]), "Target"
+            elif sc[i] <= exit_score:
+                exit_px, reason, ex_i = o[i + 1], "Exit signal", i + 1
             elif max_hold and i - pos["_i"] + 1 >= max_hold:
-                exit_px, reason = row["Close"], "Time limit"
+                exit_px, reason = c[i], "Time limit"
             if exit_px is not None and pos["_i"] <= ex_i:
                 ret = exit_px / pos["entry"] - 1 - cost_pct / 100
                 cap *= 1 + ret
                 p = {k: v for k, v in pos.items() if k != "_i"}
-                trades.append({**p, "exit_date": idx[ex_i], "exit": exit_px, "days": ex_i - pos["_i"] + 1,
+                trades.append({**p, "exit_date": idx[ex_i], "exit": float(exit_px), "days": ex_i - pos["_i"] + 1,
                                "return_pct": ret * 100, "reason": reason})
                 pos = None
-        equity.iloc[i] = cap if pos is None else cap * row["Close"] / pos["entry"]
-    equity.iloc[-1] = cap if pos is None else cap * d["Close"].iloc[-1] / pos["entry"]
+        eq[i] = cap if pos is None else cap * c[i] / pos["entry"]
+    eq[-1] = cap if pos is None else cap * c[-1] / pos["entry"]
+    equity = pd.Series(eq, index=idx)
 
     t = pd.DataFrame(trades)
     bh = d["Close"].iloc[-1] / d["Close"].iloc[0] - 1

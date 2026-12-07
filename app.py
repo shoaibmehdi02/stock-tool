@@ -72,7 +72,7 @@ def make_alert(sig, ns, rsi):
     return " · ".join(a)
 
 
-@st.cache_data(ttl=60, show_spinner="Saare stocks analyze ho rahe hain...")
+@st.cache_data(ttl=120, show_spinner="Saare stocks analyze ho rahe hain...")
 def build_screener(tickers, entry_score, exit_score, atr_stop, atr_target, max_hold, use_news):
     hist = daily_history(tickers)
     nmap = news_many(tickers) if use_news else {}
@@ -408,11 +408,22 @@ st.caption(f"{info.get('sector') or ''} {('/ ' + info['industry']) if info.get('
 
 # ---------------------------------------------------------------- 1. live every second
 st.subheader("⚡ Live price aur aaj ka graph")
+LIVE_MINUTES = 10  # live updates pause on their own so a forgotten open tab doesn't load the server forever
+if st.session_state.get("live_for") != sel:
+    st.session_state.live_for = sel
+    st.session_state.live_start = datetime.now(NY)
 live_on = st.toggle("Har second update karein", value=True, key="live_on")
+if live_on and (datetime.now(NY) - st.session_state.live_start).total_seconds() > LIVE_MINUTES * 60:
+    live_on = False
+    st.info(f"Live update {LIVE_MINUTES} minute baad ruk gaya (server ka bojh kam rakhne ke liye).")
+    if st.button("▶️ Dobara live chalayein"):
+        st.session_state.live_start = datetime.now(NY)
+        st.rerun()
 
 
 @st.fragment(run_every=1 if live_on else None)
-def live_box():
+def live_price():
+    """Light part, every second: price, today's numbers and a small per-second line."""
     intr = intraday(sel)
     if intr is None or intr.empty:
         st.info("Aaj ka minute-by-minute data nahi mila (market band hai, chhutti hai, ya Yahoo ne roka). "
@@ -420,36 +431,42 @@ def live_box():
         return
     last = float(intr["Close"].iloc[-1])
     now = datetime.now(NY)
-    key = f"ticks_{sel}"
-    ticks = st.session_state.setdefault(key, [])
+    ticks = st.session_state.setdefault(f"ticks_{sel}", [])
     ticks.append((now, last))
-    del ticks[:-900]  # last 15 minutes of seconds
-
+    del ticks[:-600]  # last 10 minutes of seconds
     c = st.columns(4)
     c[0].metric("🔴 Live price", f"${last:,.2f}", f"{(last / PREV_CLOSE - 1) * 100:+.2f}% aaj")
     c[1].metric("Aaj high / low", f"${intr['High'].max():,.2f} / ${intr['Low'].min():,.2f}")
     c[2].metric("Aaj ka volume", f"{intr['Volume'].sum() / 1e6:,.1f}M")
     c[3].metric("Aakhri update", now.strftime("%H:%M:%S"), market_status().split(" · ")[0], delta_color="off")
+    ty = [p for _, p in ticks]
+    fig = go.Figure(go.Scatter(x=[t for t, _ in ticks], y=ty, mode="lines",
+                               line=dict(color=GREEN if ty[-1] >= ty[0] else RED, width=2)))
+    fig.update_layout(height=200, margin=dict(t=30, b=10, l=10, r=10), showlegend=False, uirevision=sel,
+                      title=dict(text="Har second ki price (page khulne ke baad se)", font=dict(size=13)))
+    st.plotly_chart(fig, key=f"ticks_{sel}_fig", width="stretch")
 
-    fig = make_subplots(rows=2, cols=1, row_heights=[0.68, 0.32], vertical_spacing=0.1,
-                        subplot_titles=("Aaj ka 1-minute candle chart", "Har second ki price (page khulne ke baad se)"))
-    fig.add_trace(go.Candlestick(x=intr.index, open=intr["Open"], high=intr["High"], low=intr["Low"],
-                                 close=intr["Close"], name="Price"), 1, 1)
+
+@st.fragment(run_every=15 if live_on else None)
+def live_candles():
+    """Heavier part, every 15 seconds: today's 1-minute candle chart."""
+    intr = intraday(sel)
+    if intr is None or intr.empty:
+        return
+    fig = go.Figure(go.Candlestick(x=intr.index, open=intr["Open"], high=intr["High"], low=intr["Low"],
+                                   close=intr["Close"], name="Price"))
     for y, txt, clr in [(S["stop_loss"], "Stop-loss", RED), (S["target"], "Target", GREEN), (PREV_CLOSE, "Kal ka close", "#888")]:
         if intr["Low"].min() * 0.97 < y < intr["High"].max() * 1.03:
-            fig.add_hline(y=y, line_dash="dot", line_color=clr, annotation_text=txt, row=1, col=1)
-    tx = [t for t, _ in ticks]
-    ty = [p for _, p in ticks]
-    fig.add_trace(go.Scatter(x=tx, y=ty, mode="lines+markers", marker=dict(size=3),
-                             line=dict(color=GREEN if ty[-1] >= ty[0] else RED), name="Live"), 2, 1)
-    fig.update_layout(height=600, xaxis_rangeslider_visible=False, showlegend=False,
-                      margin=dict(t=30, b=10), uirevision=sel)
+            fig.add_hline(y=y, line_dash="dot", line_color=clr, annotation_text=txt)
+    fig.update_layout(height=420, xaxis_rangeslider_visible=False, showlegend=False, uirevision=sel,
+                      margin=dict(t=30, b=10), title=dict(text="Aaj ka 1-minute candle chart (har 15 sec)", font=dict(size=13)))
     st.plotly_chart(fig, key=f"live_{sel}", width="stretch")
     st.caption("Yahoo ka free data hai: price har kuch second baad badalti hai aur kabhi thori deri se aati hai. "
                "Trade se pehle broker par price zaroor dekhein.")
 
 
-live_box()
+live_price()
+live_candles()
 
 
 # ---------------------------------------------------------------- 2. full analysis (refreshes with the table)
