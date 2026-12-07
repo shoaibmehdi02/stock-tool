@@ -259,6 +259,11 @@ def holdings():
         sig = label(combine(s["score"], ns["points"]))
         price = s["price"]
         prev = price / (1 + s["change_pct"] / 100) if not pd.isna(s["change_pct"]) else price
+        # today's P/L: from the buy price if bought today, else from yesterday's close;
+        # zero when the market hasn't traded today (weekend / holiday)
+        traded_today = df.index[-1].date() == today_
+        bought_today = str(h.get("date") or "")[:10] == str(today_)
+        day_ref = bp if bought_today else (prev if traded_today else price)
         plp = (price / bp - 1) * 100
         my_stop, my_target = bp - atr_stop * s["atr"], bp + atr_target * s["atr"]
         try:
@@ -279,7 +284,7 @@ def holdings():
             adv = "🟡 Hold, nazar rakhein"
         rows.append({"Ticker": t, "Company": NAMES.get(t, ""), "Shares": sh, "Khareed": bp, "Abhi": price,
                      "Aaj %": s["change_pct"], "Value": price * sh, "P/L $": (price - bp) * sh, "P/L %": plp,
-                     "Aaj ka P/L $": (price - prev) * sh, "Signal": sig, "Advice": adv,
+                     "Aaj ka P/L $": (price - day_ref) * sh, "Signal": sig, "Advice": adv,
                      "Aap ka stop": my_stop, "Aap ka target": my_target,
                      "Din se hai": held, "Aam hold (din)": bt["hold_win"]})
     tb = pd.DataFrame(rows)
@@ -312,7 +317,8 @@ def holdings():
         fig = go.Figure(go.Pie(labels=alloc.index, values=alloc.values, hole=0.5))
         fig.update_layout(height=300, margin=dict(t=30, b=10), title="Paisa kahan laga hai")
         st.plotly_chart(fig, width="stretch", key="pf_pie")
-    st.caption("'Aap ka stop/target' aap ki khareed price se nikale gaye hain (2×ATR neeche / 3×ATR upar, sidebar se badlein).")
+    st.caption("'Aaj ka P/L': aaj khareede shares ka aap ki khareed price se, baqi ka kal ke close se. "
+               "'Aap ka stop/target' aap ki khareed price se nikale gaye hain (2×ATR neeche / 3×ATR upar, sidebar se badlein).")
 
 
 # ================================================================ SCREENER
