@@ -104,9 +104,10 @@ def parse_form4(xml_text: str, link: str) -> list:
 
 
 @st.cache_data(ttl=43200, show_spinner=False)
-def insider_trades(ticker: str, max_filings: int = 25) -> pd.DataFrame:
+def insider_trades(ticker: str, max_filings: int = 25) -> tuple:
     """Company insiders' (CEO, directors) trades from their latest SEC Form 4 filings. Cached 12 hours.
-    Falls back to Yahoo if SEC can't be reached."""
+    Falls back to Yahoo if SEC can't be reached. Returns (DataFrame, problem text)."""
+    err = ""
     try:
         cik = sec_cik_map().get(ticker.upper())
         if cik:
@@ -120,22 +121,30 @@ def insider_trades(ticker: str, max_filings: int = 25) -> pd.DataFrame:
                 if len(jobs) >= max_filings:
                     break
 
+            errs = []
+
             def one(url):
                 try:
                     return parse_form4(_sec_get(url).text, url.rsplit("/", 1)[0] + "/")
-                except Exception:
+                except Exception as e:
+                    errs.append(f"{type(e).__name__}: {str(e)[:120]}")
                     return []
             with ThreadPoolExecutor(max_workers=4) as ex:  # SEC allows up to 10 requests/second
                 rows = [r for rs in ex.map(one, jobs) for r in rs]
             if rows:
-                return pd.DataFrame(rows).sort_values("Start Date", ascending=False).reset_index(drop=True)
-    except Exception:
-        pass
+                return pd.DataFrame(rows).sort_values("Start Date", ascending=False).reset_index(drop=True), ""
+            err = f"SEC: {len(jobs)} Form 4 filings mili lekin parh nahi saka ({errs[0] if errs else 'khaali'})"
+        else:
+            err = "SEC list mein yeh ticker nahi mila"
+    except Exception as e:
+        err = f"SEC: {type(e).__name__}: {str(e)[:150]}"
     try:
         df = yf.Ticker(ticker).insider_transactions
-        return df if isinstance(df, pd.DataFrame) else pd.DataFrame()
-    except Exception:
-        return pd.DataFrame()
+        if isinstance(df, pd.DataFrame) and not df.empty:
+            return df, ""
+    except Exception as e:
+        err += f" | Yahoo: {type(e).__name__}"
+    return pd.DataFrame(), err
 
 
 def _parse_news(items, limit):

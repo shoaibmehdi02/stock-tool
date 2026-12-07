@@ -580,9 +580,11 @@ def analysis_box():
 
     # ---- insiders
     st.subheader("🕵️ Insider trading (company ke andar wale log)")
-    ins = insider_trades(sel)
+    ins, ins_err = insider_trades(sel)
     if ins.empty:
         st.write("Insider ka data nahi mila.")
+        if ins_err:
+            st.caption(f"Wajah: {ins_err}")
     else:
         txt = ins.get("Text", pd.Series("", index=ins.index)).fillna("").astype(str).str.lower()
         dates = pd.to_datetime(ins.get("Start Date"), errors="coerce")
