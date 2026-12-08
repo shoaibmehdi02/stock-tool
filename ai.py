@@ -179,6 +179,7 @@ def ask_stream(system: str, history: list, key: str, max_tokens: int = 2048):
                     pick_models.clear()
                 break
             got = False
+            r.encoding = "utf-8"  # the stream doesn't name its charset; without this Urdu/Hindi letters get garbled
             try:
                 for line in r.iter_lines(decode_unicode=True):
                     if not line or not line.startswith("data:"):
@@ -209,7 +210,8 @@ def ask_stream(system: str, history: list, key: str, max_tokens: int = 2048):
 
 
 SYSTEM_PROMPT = """Tum aik seekhne-sikhane wale (educational) US stock market analysis assistant ho.
-Hamesha aasan Roman Urdu mein jawab do (Urdu, Latin harfon mein), mushkil English alfaaz ka matlab saath likho.
+Hamesha aasan Roman Urdu mein jawab do (Urdu, sirf Latin/English harfon mein; Urdu ya Hindi script bilkul nahi),
+mushkil English alfaaz ka matlab saath likho.
 
 Qawaid:
 - Sirf usi data par baat karo jo tumhein diya gaya hai. Koi number, khabar ya waqiya apni taraf se mat banao.
