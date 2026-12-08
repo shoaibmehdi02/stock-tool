@@ -15,6 +15,7 @@ from streamlit_js_eval import streamlit_js_eval
 
 from analysis import (add_indicators, backtest, headline_sentiment, hold_text, label,
                       latest_signal, news_score, score_breakdown)
+import ai
 from data import company_info, daily_history, insider_trades, intraday, news, news_many
 from tickers import NAMES, TOP_100
 
@@ -769,3 +770,112 @@ def analysis_box():
 
 
 analysis_box()
+
+
+# ---------------------------------------------------------------- 3. AI analysis (Gemini)
+def build_ai_context(t, include_pf: bool) -> str:
+    """Everything the tool knows about this stock, as plain text for the AI."""
+    df = daily_history(TICKERS).get(t) if t in TICKERS else daily_history((t,)).get(t)
+    df = DF if df is None else df
+    s = latest_signal(df, atr_stop, atr_target)
+    items = news(t)
+    ns = news_score(items) if use_news else NO_NEWS
+    total = combine(s["score"], ns["points"])
+    trades, bt, _ = backtest(df, entry_score, exit_score, atr_stop, atr_target, max_hold=max_hold)
+    d = add_indicators(df)
+    last = d.iloc[-1]
+    chg = lambda n: (df["Close"].iloc[-1] / df["Close"].iloc[-1 - n] - 1) * 100 if len(df) > n else float("nan")
+    L = [f"Stock: {t} ({NAME}), sector: {info.get('sector') or '-'} / {info.get('industry') or '-'}",
+         f"Data waqt: {datetime.now(NY):%Y-%m-%d %H:%M} New York, {market_status().split(' · ')[0]}",
+         f"Price: ${s['price']:.2f}, aaj {s['change_pct']:+.2f}%, 1 hafta {chg(5):+.1f}%, 1 mahina {chg(21):+.1f}%, 3 mahine {chg(63):+.1f}%",
+         f"52-hafte high ${s['high_52w']:.2f}, low ${s['low_52w']:.2f}",
+         f"20/50/200-din average: ${last['SMA20']:.2f} / ${last['SMA50']:.2f} / ${last['SMA200']:.2f}",
+         f"RSI {s['rsi']:.0f}, ATR ${s['atr']:.2f} ({s['atr'] / s['price'] * 100:.1f}% rozana)",
+         "",
+         f"Tool ka signal: {label(total)}, score {total:+.0f} (technical {s['score']:+.0f}, news {ns['points']:+.0f}). "
+         f"Rules: {entry_score}+ BUY, 60+ STRONG BUY, -30 se neeche SELL.",
+         "Score ke hisse:"]
+    for r in score_breakdown(df):
+        L.append(f"- {r['Cheez']}: {r['Value']} -> {r['Points']:+} ({r['Matlab']})")
+    L += [f"Entry ${s['entry']:.2f}, stop-loss ${s['stop_loss']:.2f}, target ${s['target']:.2f}",
+          "",
+          f"Backtest (pichle ~1.5 saal, inhi rules par): {bt['trades']} trades, win rate {bt['win_rate']:.0f}%, "
+          f"avg trade {bt['avg_trade']:+.2f}%, strategy return {bt['strategy_return']:+.1f}% vs buy & hold {bt['buy_hold_return']:+.1f}%, "
+          f"sab se bara girao {bt['max_drawdown']:.1f}%, jeetne wale trades ka aam hold {bt['hold_win']} din, max {bt['hold_max']} din"]
+    if len(trades):
+        L.append("Aakhri 5 backtest trades:")
+        for _, r in trades.tail(5).iterrows():
+            L.append(f"- {r['entry_date']:%Y-%m-%d} ${r['entry']:.2f} -> {r['exit_date']:%Y-%m-%d} ${r['exit']:.2f}, "
+                     f"{r['return_pct']:+.1f}%, {r['days']} din, {r['reason']}")
+    L += ["", "Taaza khabrein (title, source, waqt UTC, keyword-andaza):"]
+    for it in items[:10]:
+        L.append(f"- {it['title']} | {it['publisher']} | {it['time']} | {headline_sentiment(it['title'])}")
+    if not items:
+        L.append("- koi khabar nahi mili")
+    ins, _ = insider_trades(t)
+    if not ins.empty and "Text" in ins:
+        txt = ins["Text"].fillna("").astype(str).str.lower()
+        dates = pd.to_datetime(ins.get("Start Date"), errors="coerce")
+        recent = dates >= pd.Timestamp.now() - pd.Timedelta(days=180)
+        L.append(f"Insiders (6 mahine): {int((recent & txt.str.contains('purchase')).sum())} khareed, "
+                 f"{int((recent & txt.str.contains('sale')).sum())} farokht")
+    else:
+        L.append("Insider data: dastyab nahi")
+    if info.get("trailingPE") or info.get("targetMeanPrice"):
+        L.append(f"P/E {info.get('trailingPE')}, analysts ka target {info.get('targetMeanPrice')}, raye {info.get('recommendationKey')}")
+    if include_pf:
+        mine = [h for h in st.session_state.get("pf", []) if h["ticker"] == t]
+        for h in mine:
+            L.append(f"User ke paas: {h['shares']:g} shares, khareed ${h['price']:.2f}, tareekh {h['date'] or '-'}")
+        if not mine:
+            L.append("User ke portfolio mein yeh stock nahi hai.")
+    return "\n".join(L)
+
+
+def ai_section():
+    st.subheader("🤖 AI analysis (Google Gemini)")
+    key = ai.gemini_key()
+    if not key:
+        st.info("AI abhi band hai: Gemini API key nahi mili. Streamlit par app ki **Settings → Secrets** mein yeh line daalein:  \n"
+                "`GEMINI_API_KEY = \"aap-ki-key\"`  \nFree key yahan se milti hai: https://aistudio.google.com/apikey")
+        return
+    st.caption("AI upar ka saara data (signal, backtest, khabrein, insiders) parh kar samjhata hai. AI ghalti kar sakta hai; "
+               "yeh financial advice nahi. Free Gemini aap ke sawal Google ki training mein istemal kar sakta hai, "
+               "is liye apni zaati maloomat na likhein.")
+    chat_key = f"ai_chat_{sel}"
+    chat = st.session_state.setdefault(chat_key, [])
+    c = st.columns([1.3, 1.6, 3])
+    include_pf = c[1].checkbox("Mera portfolio bhi bhejein", value=False, key="ai_pf",
+                               help="Is stock mein aap ke shares aur khareed price bhi AI ko jayenge.")
+    if c[0].button("🤖 AI se analysis karwayein" if not chat else "🔄 Naya analysis", type="primary", key=f"ai_go_{sel}"):
+        ctx = build_ai_context(sel, include_pf)
+        st.session_state[chat_key] = chat = [{"role": "user", "text": "Yeh is stock ka data hai:\n\n" + ctx +
+                                              "\n\nIs ka mukammal analysis do."}]
+        with st.spinner("AI soch raha hai..."):
+            try:
+                chat.append({"role": "model", "text": ai.ask(ai.SYSTEM_PROMPT, chat, key)})
+            except ai.AIError as e:
+                chat.clear()
+                st.error(str(e))
+    for i, m in enumerate(chat):
+        if i == 0:
+            continue  # the data dump itself
+        with st.chat_message("assistant" if m["role"] == "model" else "user"):
+            st.markdown(m["text"])
+    if len(chat) >= 2:
+        with st.form(f"ai_q_{sel}", clear_on_submit=True):
+            q = st.text_input("Is stock ke baare mein AI se kuch poochein",
+                              placeholder="Masalan: agar main 10 shares loon to stop-loss kahan rakhun?")
+            if st.form_submit_button("Poochein") and q.strip():
+                chat.append({"role": "user", "text": q.strip()[:1000]})
+                with st.spinner("AI soch raha hai..."):
+                    try:
+                        send = chat if len(chat) <= 11 else chat[:2] + chat[-9:]  # keep the data + first analysis
+                        chat.append({"role": "model", "text": ai.ask(ai.SYSTEM_PROMPT, send, key)})
+                    except ai.AIError as e:
+                        chat.pop()
+                        st.error(str(e))
+                st.rerun()
+
+
+ai_section()
