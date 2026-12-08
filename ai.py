@@ -77,17 +77,19 @@ def ask(system: str, history: list, key: str, max_tokens: int = 1500) -> str:
         "system_instruction": {"parts": [{"text": system}]},
         "contents": [{"role": h["role"], "parts": [{"text": h["text"]}]} for h in history],
         # room for the model's own "thinking" plus the answer
-        "generationConfig": {"temperature": 0.4, "maxOutputTokens": max(max_tokens, 4096)},
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": max(max_tokens, 4096),
+                             # think less = answer much faster (supported by Gemini 3.x flash models)
+                             "thinkingConfig": {"thinkingLevel": "LOW"}},
     }
     last_err = "Gemini ne jawab nahi diya."
-    deadline = time.time() + 75  # never keep the user waiting more than ~75 seconds
+    deadline = time.time() + 100  # never keep the user waiting more than ~100 seconds
     for model in pick_models(key):
         for attempt in range(2):
             left = deadline - time.time()
             if left < 8:
                 raise AIError(last_err + " Thori der baad dobara koshish karein.")
             try:
-                r = _call(model, body, key, timeout=min(45, left))
+                r = _call(model, body, key, timeout=min(60, left))
             except requests.Timeout:
                 last_err = f"Gemini ({model}) ne waqt par jawab nahi diya."
                 break  # a slow model: go to the next one
@@ -111,6 +113,9 @@ def ask(system: str, history: list, key: str, max_tokens: int = 1500) -> str:
                     msg = (r.json().get("error") or {}).get("message", "")
                 except ValueError:
                     msg = ""
+                if r.status_code == 400 and "thinking" in msg.lower() and "thinkingConfig" in body["generationConfig"]:
+                    body["generationConfig"].pop("thinkingConfig")  # this model doesn't take it: retry without
+                    continue
                 raise AIError(f"Gemini ne request rad kar di: {msg[:200] or r.status_code}")
             if not r.ok:
                 last_err = f"Gemini error {r.status_code}."
