@@ -55,18 +55,19 @@ def pick_models(key: str) -> list:
             names.append(name)
     if not names and not m:
         raise AIError("Is key ke saath koi Gemini 'flash' model nahi mila. Secrets mein GEMINI_MODEL likh dein.")
-    names.sort(key=lambda n: (_version(n), "preview" not in n), reverse=True)
+    # stable models before previews, newest first
+    names.sort(key=lambda n: ("preview" not in n, _version(n)), reverse=True)
     if m:
         names = [str(m)] + [n for n in names if n != m]
-    return names[:4]
+    return names[:2]
 
 
 def pick_model(key: str) -> str:
     return pick_models(key)[0]
 
 
-def _call(model, body, key):
-    return requests.post(f"{API}/models/{model}:generateContent", headers=_headers(key), json=body, timeout=90)
+def _call(model, body, key, timeout):
+    return requests.post(f"{API}/models/{model}:generateContent", headers=_headers(key), json=body, timeout=timeout)
 
 
 def ask(system: str, history: list, key: str, max_tokens: int = 1500) -> str:
@@ -75,26 +76,35 @@ def ask(system: str, history: list, key: str, max_tokens: int = 1500) -> str:
     body = {
         "system_instruction": {"parts": [{"text": system}]},
         "contents": [{"role": h["role"], "parts": [{"text": h["text"]}]} for h in history],
-        "generationConfig": {"temperature": 0.4, "maxOutputTokens": max_tokens},
+        # room for the model's own "thinking" plus the answer
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": max(max_tokens, 4096)},
     }
     last_err = "Gemini ne jawab nahi diya."
+    deadline = time.time() + 75  # never keep the user waiting more than ~75 seconds
     for model in pick_models(key):
-        for attempt in range(3):
+        for attempt in range(2):
+            left = deadline - time.time()
+            if left < 8:
+                raise AIError(last_err + " Thori der baad dobara koshish karein.")
             try:
-                r = _call(model, body, key)
+                r = _call(model, body, key, timeout=min(45, left))
+            except requests.Timeout:
+                last_err = f"Gemini ({model}) ne waqt par jawab nahi diya."
+                break  # a slow model: go to the next one
             except requests.RequestException as e:
                 last_err = f"Gemini tak pohanch nahi saka ({type(e).__name__})."
-                time.sleep(2 * (attempt + 1))
+                time.sleep(2)
                 continue
             if r.status_code in (500, 502, 503, 504):
-                last_err = f"Gemini abhi masroof hai (error {r.status_code})."
-                time.sleep(2 * (attempt + 1))
+                last_err = f"Gemini ({model}) abhi masroof hai (error {r.status_code})."
+                time.sleep(3)
                 continue
             if r.status_code == 429:
                 raise AIError("Gemini ki free had poori ho gayi (har minute/din mein kuch hi sawal). "
                               "1-2 minute baad dobara koshish karein.")
             if r.status_code == 404:
                 last_err = f"Model {model} dastyab nahi."
+                pick_models.clear()
                 break  # try the next model
             if r.status_code in (400, 401, 403):
                 try:
@@ -114,7 +124,7 @@ def ask(system: str, history: list, key: str, max_tokens: int = 1500) -> str:
             text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
             if text:
                 return text
-            last_err = "Gemini ka jawab khaali aaya."
+            last_err = f"Gemini ({model}) ka jawab khaali aaya ({cands[0].get('finishReason', '')})."
             break
     raise AIError(last_err + " Thori der baad dobara koshish karein.")
 
