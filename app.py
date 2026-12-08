@@ -849,14 +849,16 @@ def ai_section():
                                help="Is stock mein aap ke shares aur khareed price bhi AI ko jayenge.")
     if c[0].button("🤖 AI se analysis karwayein" if not chat else "🔄 Naya analysis", type="primary", key=f"ai_go_{sel}"):
         ctx = build_ai_context(sel, include_pf)
-        st.session_state[chat_key] = chat = [{"role": "user", "text": "Yeh is stock ka data hai:\n\n" + ctx +
-                                              "\n\nIs ka mukammal analysis do."}]
-        with st.spinner("AI soch raha hai..."):
+        first = [{"role": "user", "text": "Yeh is stock ka data hai:\n\n" + ctx + "\n\nIs ka mukammal analysis do."}]
+        with st.chat_message("assistant"):
             try:
-                chat.append({"role": "model", "text": ai.ask(ai.SYSTEM_PROMPT, chat, key)})
+                text = st.write_stream(ai.ask_stream(ai.SYSTEM_PROMPT, first, key))
             except ai.AIError as e:
-                chat.clear()
+                text = None
                 st.error(str(e))
+        if text:
+            st.session_state[chat_key] = first + [{"role": "model", "text": text}]
+            st.rerun()
     for i, m in enumerate(chat):
         if i == 0:
             continue  # the data dump itself
@@ -868,14 +870,17 @@ def ai_section():
                               placeholder="Masalan: agar main 10 shares loon to stop-loss kahan rakhun?")
             if st.form_submit_button("Poochein") and q.strip():
                 chat.append({"role": "user", "text": q.strip()[:1000]})
-                with st.spinner("AI soch raha hai..."):
+                send = chat if len(chat) <= 11 else chat[:2] + chat[-9:]  # keep the data + first analysis
+                with st.chat_message("assistant"):
                     try:
-                        send = chat if len(chat) <= 11 else chat[:2] + chat[-9:]  # keep the data + first analysis
-                        chat.append({"role": "model", "text": ai.ask(ai.SYSTEM_PROMPT, send, key)})
+                        text = st.write_stream(ai.ask_stream(ai.SYSTEM_PROMPT, send, key))
                     except ai.AIError as e:
-                        chat.pop()
+                        text = None
                         st.error(str(e))
-                st.rerun()
-
+                if text:
+                    chat.append({"role": "model", "text": text})
+                    st.rerun()
+                else:
+                    chat.pop()
 
 ai_section()

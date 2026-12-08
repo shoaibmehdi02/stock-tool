@@ -2,6 +2,7 @@
 The API key is read from Streamlit Secrets:  GEMINI_API_KEY = "..."
 Optional:                                     GEMINI_MODEL = "model-id"  (else picked automatically)
 """
+import json
 import os
 import re
 import time
@@ -51,15 +52,18 @@ def pick_models(key: str) -> list:
         if "generateContent" not in mdl.get("supportedGenerationMethods", []):
             continue
         low = name.lower()
-        if "flash" in low and not any(x in low for x in ("lite", "image", "tts", "live", "audio", "exp", "thinking")):
+        if "flash" in low and not any(x in low for x in ("image", "tts", "live", "audio", "exp", "thinking", "cyber")):
             names.append(name)
     if not names and not m:
         raise AIError("Is key ke saath koi Gemini 'flash' model nahi mila. Secrets mein GEMINI_MODEL likh dein.")
-    # stable models before previews, newest first
-    names.sort(key=lambda n: ("preview" not in n, _version(n)), reverse=True)
+    # stable before preview, full flash before lite, newest first
+    names.sort(key=lambda n: ("preview" not in n, "lite" not in n, _version(n)), reverse=True)
+    full = [n for n in names if "lite" not in n][:2]
+    lite = [n for n in names if "lite" in n][:1]
+    out = full + lite
     if m:
-        names = [str(m)] + [n for n in names if n != m]
-    return names[:2]
+        out = [str(m)] + [n for n in out if n != m]
+    return out
 
 
 def pick_model(key: str) -> str:
@@ -132,6 +136,76 @@ def ask(system: str, history: list, key: str, max_tokens: int = 1500) -> str:
             last_err = f"Gemini ({model}) ka jawab khaali aaya ({cands[0].get('finishReason', '')})."
             break
     raise AIError(last_err + " Thori der baad dobara koshish karein.")
+
+
+def ask_stream(system: str, history: list, key: str, max_tokens: int = 2048):
+    """Yields the answer piece by piece as Gemini writes it (shown live on the page).
+    If a model is busy, missing or doesn't start within 40 s, the next model is tried."""
+    body = {
+        "system_instruction": {"parts": [{"text": system}]},
+        "contents": [{"role": h["role"], "parts": [{"text": h["text"]}]} for h in history],
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": max_tokens,
+                             "thinkingConfig": {"thinkingLevel": "LOW"}},
+    }
+    errors = []
+    for model in pick_models(key):
+        for _ in range(2):  # 2nd round only if the model refused thinkingConfig
+            try:
+                r = requests.post(f"{API}/models/{model}:streamGenerateContent", params={"alt": "sse"},
+                                  headers=_headers(key), json=body, stream=True, timeout=(10, 40))
+            except requests.Timeout:
+                errors.append(f"{model}: 40 sec mein shuru nahi hua")
+                break
+            except requests.RequestException as e:
+                errors.append(f"{model}: {type(e).__name__}")
+                break
+            if r.status_code == 400:
+                try:
+                    msg = (r.json().get("error") or {}).get("message", "")
+                except ValueError:
+                    msg = ""
+                if "thinking" in msg.lower() and "thinkingConfig" in body["generationConfig"]:
+                    body["generationConfig"].pop("thinkingConfig")
+                    continue
+                raise AIError(f"Gemini ne request rad kar di: {msg[:200] or 400}")
+            if r.status_code in (401, 403):
+                raise AIError("Gemini API key ghalat hai ya band hai. Secrets mein GEMINI_API_KEY check karein.")
+            if r.status_code == 429:
+                errors.append(f"{model}: free had poori")
+                break
+            if not r.ok:
+                errors.append(f"{model}: error {r.status_code}")
+                if r.status_code == 404:
+                    pick_models.clear()
+                break
+            got = False
+            try:
+                for line in r.iter_lines(decode_unicode=True):
+                    if not line or not line.startswith("data:"):
+                        continue
+                    try:
+                        d = json.loads(line[5:].strip())
+                    except ValueError:
+                        continue
+                    for c in d.get("candidates") or []:
+                        parts = (c.get("content") or {}).get("parts") or []
+                        txt = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+                        if txt:
+                            got = True
+                            yield txt
+            except (requests.Timeout, requests.exceptions.ChunkedEncodingError, requests.ConnectionError):
+                if got:
+                    yield "\n\n_(jawab beech mein ruk gaya — dobara pooch lein)_"
+                    return
+                errors.append(f"{model}: jawab shuru nahi hua")
+                break
+            if got:
+                return
+            errors.append(f"{model}: khaali jawab")
+            break
+    if any("free had" in e for e in errors) and len(errors) == sum("free had" in e for e in errors):
+        raise AIError("Gemini ki free had poori ho gayi. 1-2 minute baad (ya kal) dobara koshish karein.")
+    raise AIError("Gemini se jawab nahi mila (" + "; ".join(errors) + "). Thori der baad dobara koshish karein.")
 
 
 SYSTEM_PROMPT = """Tum aik seekhne-sikhane wale (educational) US stock market analysis assistant ho.
