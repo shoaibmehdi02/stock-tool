@@ -4,6 +4,7 @@ Optional:                                     GEMINI_MODEL = "model-id"  (else p
 """
 import os
 import re
+import time
 
 import requests
 import streamlit as st
@@ -34,14 +35,12 @@ def _version(name: str) -> tuple:
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def pick_model(key: str) -> str:
-    """Use GEMINI_MODEL from secrets if set, else the newest general 'flash' model this key can use."""
+def pick_models(key: str) -> list:
+    """GEMINI_MODEL from secrets first (if set), then this key's general 'flash' models, newest first."""
     try:
         m = st.secrets.get("GEMINI_MODEL", "")
     except Exception:
         m = ""
-    if m:
-        return str(m)
     r = requests.get(f"{API}/models", headers=_headers(key), params={"pageSize": 200}, timeout=20)
     if r.status_code in (400, 401, 403):
         raise AIError("Gemini API key ghalat hai ya chalu nahi. Secrets mein GEMINI_API_KEY check karein.")
@@ -54,46 +53,70 @@ def pick_model(key: str) -> str:
         low = name.lower()
         if "flash" in low and not any(x in low for x in ("lite", "image", "tts", "live", "audio", "exp", "thinking")):
             names.append(name)
-    if not names:
+    if not names and not m:
         raise AIError("Is key ke saath koi Gemini 'flash' model nahi mila. Secrets mein GEMINI_MODEL likh dein.")
     names.sort(key=lambda n: (_version(n), "preview" not in n), reverse=True)
-    return names[0]
+    if m:
+        names = [str(m)] + [n for n in names if n != m]
+    return names[:4]
+
+
+def pick_model(key: str) -> str:
+    return pick_models(key)[0]
+
+
+def _call(model, body, key):
+    return requests.post(f"{API}/models/{model}:generateContent", headers=_headers(key), json=body, timeout=90)
 
 
 def ask(system: str, history: list, key: str, max_tokens: int = 1500) -> str:
-    """history = [{'role': 'user'|'model', 'text': ...}, ...]; returns the model's reply text."""
-    model = pick_model(key)
+    """history = [{'role': 'user'|'model', 'text': ...}, ...]; returns the model's reply text.
+    Busy errors (500/503/504) are retried, then the next available model is tried."""
     body = {
         "system_instruction": {"parts": [{"text": system}]},
         "contents": [{"role": h["role"], "parts": [{"text": h["text"]}]} for h in history],
         "generationConfig": {"temperature": 0.4, "maxOutputTokens": max_tokens},
     }
-    try:
-        r = requests.post(f"{API}/models/{model}:generateContent", headers=_headers(key), json=body, timeout=90)
-    except requests.RequestException as e:
-        raise AIError(f"Gemini tak pohanch nahi saka ({type(e).__name__}). Thori der baad koshish karein.")
-    if r.status_code == 429:
-        raise AIError("Gemini ki free had poori ho gayi (har minute/din mein kuch hi sawal). 1-2 minute baad dobara koshish karein.")
-    if r.status_code in (400, 401, 403):
-        msg = (r.json().get("error", {}) or {}).get("message", "") if r.headers.get("content-type", "").startswith("application/json") else ""
-        if r.status_code == 404 or "not found" in msg.lower():
-            pick_model.clear()
-        raise AIError(f"Gemini ne request rad kar di: {msg[:200] or r.status_code}")
-    if r.status_code == 404:
-        pick_model.clear()
-        raise AIError("Yeh Gemini model ab dastyab nahi. Dobara dabayein, naya model khud chuna jayega.")
-    if not r.ok:
-        raise AIError(f"Gemini error {r.status_code}. Thori der baad koshish karein.")
-    data = r.json()
-    cands = data.get("candidates") or []
-    if not cands:
-        reason = (data.get("promptFeedback") or {}).get("blockReason", "")
-        raise AIError(f"Gemini ne jawab nahi diya{(' (' + reason + ')') if reason else ''}.")
-    parts = (cands[0].get("content") or {}).get("parts") or []
-    text = "".join(p.get("text", "") for p in parts).strip()
-    if not text:
-        raise AIError("Gemini ka jawab khaali aaya. Dobara koshish karein.")
-    return text
+    last_err = "Gemini ne jawab nahi diya."
+    for model in pick_models(key):
+        for attempt in range(3):
+            try:
+                r = _call(model, body, key)
+            except requests.RequestException as e:
+                last_err = f"Gemini tak pohanch nahi saka ({type(e).__name__})."
+                time.sleep(2 * (attempt + 1))
+                continue
+            if r.status_code in (500, 502, 503, 504):
+                last_err = f"Gemini abhi masroof hai (error {r.status_code})."
+                time.sleep(2 * (attempt + 1))
+                continue
+            if r.status_code == 429:
+                raise AIError("Gemini ki free had poori ho gayi (har minute/din mein kuch hi sawal). "
+                              "1-2 minute baad dobara koshish karein.")
+            if r.status_code == 404:
+                last_err = f"Model {model} dastyab nahi."
+                break  # try the next model
+            if r.status_code in (400, 401, 403):
+                try:
+                    msg = (r.json().get("error") or {}).get("message", "")
+                except ValueError:
+                    msg = ""
+                raise AIError(f"Gemini ne request rad kar di: {msg[:200] or r.status_code}")
+            if not r.ok:
+                last_err = f"Gemini error {r.status_code}."
+                break
+            data = r.json()
+            cands = data.get("candidates") or []
+            if not cands:
+                reason = (data.get("promptFeedback") or {}).get("blockReason", "")
+                raise AIError(f"Gemini ne jawab nahi diya{(' (' + reason + ')') if reason else ''}.")
+            parts = (cands[0].get("content") or {}).get("parts") or []
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+            if text:
+                return text
+            last_err = "Gemini ka jawab khaali aaya."
+            break
+    raise AIError(last_err + " Thori der baad dobara koshish karein.")
 
 
 SYSTEM_PROMPT = """Tum aik seekhne-sikhane wale (educational) US stock market analysis assistant ho.
